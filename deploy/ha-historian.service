@@ -1,0 +1,16 @@
+# Example systemd unit. Adjust User, WorkingDirectory and EnvironmentFile to your install.
+[Unit]
+Description=ha-historian: pull Home Assistant history into PostgreSQL
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+User=ha-historian
+WorkingDirectory=/opt/ha-historian
+EnvironmentFile=/etc/ha-historian/env
+ExecStart=/opt/ha-historian/.venv/bin/ha-historian run
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
