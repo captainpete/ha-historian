@@ -86,5 +86,3 @@ HA_HISTORIAN_TEST_DATABASE="dbname=scratch" go test ./...   # also run the Postg
 ```
 
 The integration tests use a fake Home Assistant and a throwaway schema in the given database.
-
-The original Python implementation is still in `src/` while the Go version takes over; it will be removed.
