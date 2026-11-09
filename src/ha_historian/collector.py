@@ -59,6 +59,10 @@ async def sync_states(conn: psycopg.AsyncConnection, ha: HomeAssistant, settings
     while t < now:
         end = min(t + HISTORY_WINDOW, now)
         rows = await ha.history(entity_ids, t, end)
+        # A row at or before t is Home Assistant's state at t, not a change. Keep it only where nothing here says
+        # what the state was at t yet (the first backfill, a new entity): it then marks "known to be this from t".
+        seed = await db.unseeded(conn, sorted({r.entity_id for r in rows if r.ts <= t}), t)
+        rows = [r for r in rows if r.ts > t or r.entity_id in seed]
         async with conn.transaction():
             inserted += await db.insert_states(conn, rows)
             await db.set_watermark(conn, "states", end)

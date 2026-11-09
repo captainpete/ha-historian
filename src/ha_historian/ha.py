@@ -73,8 +73,14 @@ class HomeAssistant:
         return await self._get("/api/states")
 
     async def history(self, entity_ids: Iterable[str], start: datetime, end: datetime) -> list[StateRow]:
-        """State changes between start and end, without attributes and without the synthetic "state at
-        start" row. `end_time` is always passed: without it Home Assistant returns only one day."""
+        """State changes up to `end`, without attributes. `end_time` is always passed: without it Home
+        Assistant returns only one day.
+
+        Each entity's series starts with its state at `start`, stamped `start` (when Home Assistant knows it),
+        followed by the changes with start < last_changed <= end; Home Assistant compares each row with the one
+        before, so only real changes come back. `skip_initial_state` is deliberately not used: with it the first
+        row of a window can be an update that did not change the state (an attribute-only change, or a state
+        restored after a restart), so every window boundary could add a repeat of the same state."""
         rows: list[StateRow] = []
         for batch in chunks(entity_ids, HISTORY_BATCH):
             payload = await self._get(
@@ -84,7 +90,6 @@ class HomeAssistant:
                     "filter_entity_id": ",".join(batch),
                     "minimal_response": "",
                     "no_attributes": "",
-                    "skip_initial_state": "",
                 },
             )
             rows.extend(parse_history(payload))

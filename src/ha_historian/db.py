@@ -85,6 +85,14 @@ MIGRATIONS = [
         FROM statistic_hourly h JOIN statistic_meta m ON m.id = h.statistic;
     COMMENT ON VIEW statistics_hourly IS 'Hourly aggregates by statistic_id (see statistic_hourly).';
     """,
+    # 2: one row per state change. Versions before this could store a repeat of an entity's previous state at
+    # a sync window boundary (see HomeAssistant.history); remove those.
+    """
+    DELETE FROM state s
+    USING (SELECT entity, ts, state = lag(state) OVER (PARTITION BY entity ORDER BY ts) AS repeat FROM state) x
+    WHERE s.entity = x.entity AND s.ts = x.ts AND x.repeat;
+    COMMENT ON TABLE state IS 'Raw state changes from the Home Assistant recorder, one row per change of state.';
+    """,
 ]
 
 
@@ -163,6 +171,19 @@ async def insert_states(conn: psycopg.AsyncConnection, rows: list[StateRow]) -> 
         inserted = cur.rowcount
         await cur.execute("TRUNCATE incoming")
         return inserted
+
+
+async def unseeded(conn: psycopg.AsyncConnection, entity_ids: list[str], t: datetime) -> set[str]:
+    """Entities with no stored state at or before t, so their state at t is not yet known here."""
+    cur = await conn.execute(
+        """
+        SELECT u.entity_id FROM unnest(%s::text[]) AS u (entity_id)
+        WHERE NOT EXISTS (SELECT 1 FROM state s JOIN entity e ON e.id = s.entity
+                          WHERE e.entity_id = u.entity_id AND s.ts <= %s)
+        """,
+        (entity_ids, t),
+    )
+    return {r[0] for r in await cur.fetchall()}
 
 
 async def get_watermark(conn: psycopg.AsyncConnection, name: str) -> datetime | None:

@@ -12,7 +12,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from ha_historian import collector
+from ha_historian import collector, db
 from ha_historian.config import Settings
 
 CONNINFO = os.environ.get("HA_HISTORIAN_TEST_DATABASE")
@@ -49,17 +49,30 @@ class FakeHA:
         ])
 
     async def get_history(self, request):
+        """Like Home Assistant's minimal_response history: each series starts with the state at `start`
+        (stamped `start`), then only rows whose state differs from the previous one. With skip_initial_state
+        it would instead start with the first row in the window, whatever its state; the client must not ask."""
         self.check(request)
         start = datetime.fromisoformat(request.match_info["start"])
         end = datetime.fromisoformat(request.query["end_time"])  # the client must always send it
-        assert "skip_initial_state" in request.query and "minimal_response" in request.query
+        assert "minimal_response" in request.query and "skip_initial_state" not in request.query
         out = []
         for eid in request.query["filter_entity_id"].split(","):
-            rows = sorted((t, s) for e, t, s in self.history if e == eid and start < t <= end)
-            if rows:
-                out.append([{"entity_id": eid, "state": rows[0][1], "attributes": {},
-                             "last_changed": rows[0][0].isoformat(), "last_updated": rows[0][0].isoformat()}]
-                           + [{"state": s, "last_changed": t.isoformat()} for t, s in rows[1:]])
+            rows = sorted((t, s) for e, t, s in self.history if e == eid)
+            before = [s for t, s in rows if t <= start]
+            series, prev = [], None
+            if before:
+                prev = before[-1]
+                series.append((start, prev))
+            for t, s in rows:
+                if start < t <= end and s != prev:
+                    series.append((t, s))
+                    prev = s
+            if series:
+                t0, s0 = series[0]
+                out.append([{"entity_id": eid, "state": s0, "attributes": {}, "last_changed": t0.isoformat(),
+                             "last_updated": t0.isoformat()}]
+                           + [{"state": s, "last_changed": t.isoformat()} for t, s in series[1:]])
         return web.json_response(out)
 
     async def websocket(self, request):
@@ -153,6 +166,48 @@ async def test_late_rows_inside_overlap_are_picked_up(fake, schema):
     fake.history.append(("sensor.room_temperature", NOW - timedelta(seconds=5), "21.0"))
     await collector.sync_once(s)
     assert query(schema, "SELECT count(*) FROM state") == [(1,)]
+
+
+async def test_no_repeats_at_window_boundaries(fake, schema):
+    # An update that did not change the state (an attribute change, or a state restored after a restart).
+    fake.history += [("sensor.room_temperature", NOW - 5 * HOUR, "20"),
+                     ("sensor.room_temperature", NOW - 3 * HOUR, "20"),
+                     ("sensor.room_temperature", NOW - 1 * HOUR, "21")]
+    s = settings(fake, schema, backfill_days=1, statistics=False)
+    await collector.migrate(s)
+    await collector.sync_once(s)
+    # Start the next window between the first two rows, so the repeat is the first row inside it.
+    with psycopg.connect(s.database, autocommit=True) as conn:
+        conn.execute("UPDATE sync_state SET watermark = %s", (NOW - 4 * HOUR,))
+    await collector.sync_once(s)
+    assert query(schema, "SELECT state FROM state ORDER BY ts") == [("20",), ("21",)]
+
+
+async def test_state_older_than_history_is_seeded(fake, schema):
+    # Unchanged since before the backfill starts: Home Assistant knows the state but reports no change.
+    fake.history.append(("sensor.room_temperature", NOW - 72 * HOUR, "19.5"))
+    s = settings(fake, schema, backfill_days=1, statistics=False)
+    await collector.migrate(s)
+    await collector.sync_once(s)
+    await collector.sync_once(s)
+    rows = query(schema, "SELECT ts, state FROM state")
+    assert len(rows) == 1 and rows[0][1] == "19.5"
+    assert NOW - 25 * HOUR < rows[0][0] < NOW - 23 * HOUR  # stamped at the start of the backfill
+
+
+async def test_migration_2_removes_stored_repeats(fake, schema):
+    s = settings(fake, schema)
+    with psycopg.connect(s.database, autocommit=True) as conn:
+        conn.execute("CREATE TABLE schema_version (version integer NOT NULL)")
+        conn.execute(db.MIGRATIONS[0])
+        conn.execute("INSERT INTO schema_version VALUES (1)")
+        conn.execute("INSERT INTO entity (entity_id) VALUES ('sensor.a'), ('sensor.b')")
+        for i, (e, st) in enumerate([("sensor.a", "1"), ("sensor.a", "1"), ("sensor.a", "2"), ("sensor.a", "1"),
+                                     ("sensor.b", "1"), ("sensor.b", "1")]):
+            conn.execute("INSERT INTO state SELECT id, %s, %s, NULL FROM entity WHERE entity_id = %s",
+                         (NOW + i * HOUR, st, e))
+    await collector.migrate(s)
+    assert query(schema, "SELECT entity, state FROM state ORDER BY ts") == [(1, "1"), (1, "2"), (1, "1"), (2, "1")]
 
 
 async def test_hourly_statistics(fake, schema):
