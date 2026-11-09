@@ -12,11 +12,12 @@ Status: early development.
 ## How it works
 
 - **Raw states.** Every pass reads the recorder's history (`/api/history/period`) from the last watermark (less a
-  ten-minute overlap) up to now, and stores each state change as one row keyed by entity and `last_changed`. The
-  history API is the only source of rows, so re-reading is harmless: duplicates are dropped by the primary key, and
-  nothing is counted twice. The watermark moves only when rows are committed, so a failed pass (Home Assistant
+  ten-minute overlap) up to now, and stores **one row per change of state**, keyed by entity and `last_changed`.
+  The history API is the only source of rows, so re-reading is harmless: duplicates are dropped by the primary key,
+  and nothing is counted twice. The watermark moves only when rows are committed, so a failed pass (Home Assistant
   restarting, the database away) loses nothing; the next one picks up where it stopped. The first pass backfills
-  whatever history Home Assistant still has.
+  whatever history Home Assistant still has. An entity whose state has not changed since before that history
+  begins gets one row with its state, stamped when it first became known.
 - **Hourly statistics.** Home Assistant's long-term statistics (`recorder/statistics_during_period` over the
   websocket API) go back much further than raw history, but only as hourly aggregates. They are stored separately in
   `statistic_hourly` and never mixed with raw states. Rows Home Assistant later corrects are updated.
@@ -24,9 +25,14 @@ Status: early development.
 
 ## Install
 
+ha-historian is a single static binary (Go, no runtime dependencies). Build it with Go 1.25 or later; the
+dependencies are vendored, so the build needs no network:
+
 ```sh
 git clone https://github.com/captainpete/ha-historian && cd ha-historian
-uv sync --frozen
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(git describe --always --dirty)" \
+    -o ha-historian ./cmd/ha-historian
+# for a Raspberry Pi or other 64-bit ARM machine, add GOARCH=arm64
 ```
 
 Create a PostgreSQL database and role for it (any PostgreSQL 13+; no extensions needed).
@@ -51,10 +57,11 @@ All settings come from the environment:
 ## Run
 
 ```sh
-uv run ha-historian migrate   # create or upgrade the schema
-uv run ha-historian sync      # one pass, then exit (also fine from cron or a systemd timer)
-uv run ha-historian run       # the service: a pass every HA_HISTORIAN_INTERVAL seconds
-uv run ha-historian status    # what is stored
+ha-historian migrate   # create or upgrade the schema
+ha-historian sync      # one pass, then exit (also fine from cron or a systemd timer)
+ha-historian run       # the service: a pass every HA_HISTORIAN_INTERVAL seconds; migrates on start
+ha-historian status    # what is stored
+ha-historian version
 ```
 
 [`deploy/ha-historian.service`](deploy/ha-historian.service) is an example systemd unit.
@@ -63,7 +70,7 @@ uv run ha-historian status    # what is stored
 
 | Table / view | |
 |---|---|
-| `state` (`states` view by `entity_id`) | raw state changes: `ts` (= `last_changed`), `state` as text, `value` when it is a number |
+| `state` (`states` view by `entity_id`) | raw state changes, one row per change: `ts` (= `last_changed`), `state` as text, `value` when it is a number |
 | `entity` | entity ids with friendly name, unit, device and state class |
 | `statistic_hourly` (`statistics_hourly` view) | **hourly aggregates**: `mean`/`min`/`max` over the hour from `start`, `state`/`sum` at its end |
 | `statistic_meta` | statistic series: unit, source, whether they have a mean or a sum |
@@ -74,8 +81,10 @@ Attributes are not stored yet.
 ## Tests
 
 ```sh
-uv run pytest
-HA_HISTORIAN_TEST_DATABASE="dbname=scratch" uv run pytest   # also run the PostgreSQL integration tests
+go test ./...
+HA_HISTORIAN_TEST_DATABASE="dbname=scratch" go test ./...   # also run the PostgreSQL integration tests
 ```
 
 The integration tests use a fake Home Assistant and a throwaway schema in the given database.
+
+The original Python implementation is still in `src/` while the Go version takes over; it will be removed.
