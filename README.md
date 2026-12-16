@@ -66,6 +66,37 @@ ha-historian version
 
 [`deploy/ha-historian.service`](deploy/ha-historian.service) is an example systemd unit.
 
+### After renaming entities in Home Assistant
+
+When you rename an entity, Home Assistant moves its history and long-term statistics to the new id. The database
+then holds the entity in two parts: the old id up to the rename, and the new id from the collector's next pass
+(starting with a copy of the state at that point and of the rows in the overlap). `merge-entities` repairs that from
+a CSV map:
+
+```csv
+old,new,renamed_at,action
+sensor.plug_3_power,sensor.desk_lamp_power,2026-01-10T09:30:00Z,merge
+switch.plug_7,switch.fan,2026-01-10T09:30:00Z,split
+```
+
+- `merge`: the same thing under a better name. The old rows move to the new id, and the copies go. The old hourly
+  statistics are removed only where the new id holds every hour with the same values; otherwise they are kept and
+  reported.
+- `split`: the device took a new job. The old id stays as it is. The new id loses its copies of old rows and the
+  hourly statistics from before the rename, which Home Assistant carried over from the old job.
+
+Every row needs an action; there is no default. `renamed_at` is when you renamed (approximate is fine, within the
+hour). An id may appear only once in the map.
+
+```sh
+ha-historian merge-entities renames.csv           # dry run: does the work, reports it, rolls back
+ha-historian merge-entities --apply renames.csv   # commit
+```
+
+It runs in one transaction and changes nothing if a pair does not look like a rename: rows at the same time that
+differ between the two ids, or rows under the new id from well before the rename. Collector writes wait while it
+runs. Running it again does nothing.
+
 ## Schema
 
 | Table / view | |

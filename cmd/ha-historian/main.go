@@ -9,16 +9,18 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"text/tabwriter"
 
 	"github.com/captainpete/ha-historian/internal/collector"
 	"github.com/captainpete/ha-historian/internal/config"
+	"github.com/captainpete/ha-historian/internal/rename"
 	"github.com/captainpete/ha-historian/internal/store"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usage = `Usage: ha-historian [-v] <command>
+const usage = `Usage: ha-historian [-v] <command> [arguments]
 
 Long-term history for Home Assistant, pulled into PostgreSQL.
 
@@ -28,6 +30,9 @@ Commands:
   run       sync continuously (the service)
   status    show what is stored
   version   print the version
+  merge-entities [--apply] <map.csv>
+            after Home Assistant entity renames, merge or split the stored series (see the README);
+            a dry run unless --apply is given
 
 Settings come from the environment: HA_URL, HA_TOKEN, HA_HISTORIAN_DATABASE and the other
 HA_HISTORIAN_* variables described in the README.
@@ -46,7 +51,7 @@ func main() {
 	verbose := flag.Bool("v", false, "verbose logging")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
-	if flag.NArg() != 1 {
+	if flag.NArg() < 1 || flag.NArg() > 1 && flag.Arg(0) != "merge-entities" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -91,6 +96,18 @@ func main() {
 		if err := status(ctx, s); err != nil {
 			fail(err)
 		}
+	case "merge-entities":
+		fs := flag.NewFlagSet("merge-entities", flag.ExitOnError)
+		apply := fs.Bool("apply", false, "commit the changes (default: dry run)")
+		fs.Usage = flag.Usage
+		fs.Parse(flag.Args()[1:])
+		if fs.NArg() != 1 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		if err := mergeEntities(ctx, s, fs.Arg(0), *apply); err != nil {
+			fail(err)
+		}
 	default:
 		flag.Usage()
 		os.Exit(2)
@@ -121,6 +138,43 @@ func status(ctx context.Context, s config.Settings) error {
 		fmt.Printf("%-24s %s\n", name, v)
 	}
 	return rows.Err()
+}
+
+func mergeEntities(ctx context.Context, s config.Settings, path string, apply bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	pairs, err := rename.ReadMap(f)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	conn, err := store.Connect(ctx, s.Database)
+	if err != nil {
+		return err
+	}
+	defer conn.Close(context.Background())
+	results, err := rename.Apply(ctx, conn, pairs, apply)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "ACTION\tOLD\tNEW\tSTATES\tMOVED\tCOPIES\tSEED\tREPEATS\tSTATISTICS")
+	var moved, copies, seeds int64
+	for _, r := range results {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n", r.Action, r.Old, r.New, r.States, r.Moved, r.Copies,
+			r.Seed, r.Repeats, r.Statistics)
+		moved, copies, seeds = moved+r.Moved, copies+r.Copies, seeds+r.Seed
+	}
+	w.Flush()
+	fmt.Printf("%d pairs: %d rows moved, %d copies dropped, %d seed rows removed\n", len(results), moved, copies, seeds)
+	if apply {
+		fmt.Println("applied")
+	} else {
+		fmt.Println("dry run: rolled back, nothing changed; run again with --apply to commit")
+	}
+	return nil
 }
 
 func fail(err error) {
