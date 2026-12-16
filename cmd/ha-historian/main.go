@@ -97,15 +97,25 @@ func main() {
 			fail(err)
 		}
 	case "merge-entities":
-		fs := flag.NewFlagSet("merge-entities", flag.ExitOnError)
-		apply := fs.Bool("apply", false, "commit the changes (default: dry run)")
-		fs.Usage = flag.Usage
-		fs.Parse(flag.Args()[1:])
-		if fs.NArg() != 1 {
+		// --apply may come before or after the map, so a misplaced flag never turns into a silent dry run.
+		var apply bool
+		var files []string
+		for _, a := range flag.Args()[1:] {
+			switch {
+			case a == "-apply" || a == "--apply":
+				apply = true
+			case len(a) > 1 && a[0] == '-':
+				flag.Usage()
+				os.Exit(2)
+			default:
+				files = append(files, a)
+			}
+		}
+		if len(files) != 1 {
 			flag.Usage()
 			os.Exit(2)
 		}
-		if err := mergeEntities(ctx, s, fs.Arg(0), *apply); err != nil {
+		if err := mergeEntities(ctx, s, files[0], apply); err != nil {
 			fail(err)
 		}
 	default:
