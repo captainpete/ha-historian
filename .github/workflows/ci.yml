@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go: ['1.25', '1.27']   # the minimum in go.mod, and the version releases are built with
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - name: Formatting
+        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+      - name: Vet
+        run: go vet ./...
+      - name: vendor/ matches go.mod
+        run: |
+          go mod tidy -diff
+          go mod vendor
+          git diff --exit-code -- vendor go.mod go.sum
+      - name: Tests (with PostgreSQL)
+        env:
+          HA_HISTORIAN_TEST_DATABASE: host=localhost port=5432 user=postgres password=postgres dbname=postgres sslmode=disable
+        run: go test -count=1 ./...
+      - name: Offline build, amd64 and arm64
+        env:
+          CGO_ENABLED: '0'
+          GOFLAGS: -mod=vendor
+          GOPROXY: 'off'
+        run: |
+          GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /tmp/ha-historian-amd64 ./cmd/ha-historian
+          GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o /tmp/ha-historian-arm64 ./cmd/ha-historian

@@ -7,7 +7,23 @@ Assistant keeps its own recorder and purge settings; nothing is installed in it,
 database being up. When the collector has been offline, its next run fills the gap from Home Assistant's own history,
 as long as the outage is shorter than the recorder's purge window (`purge_keep_days`, 10 days by default).
 
-Status: early development.
+Status: working, and in daily use on one household install since November 2026. Expect changes before 1.0;
+the schema upgrades itself on start.
+
+## Why this, and not…
+
+Other ways to keep Home Assistant history longer all live inside Home Assistant:
+
+- **The recorder on PostgreSQL or MariaDB with a long `purge_keep_days`.** It's the simplest choice, and the history
+  stays in Home Assistant's own UI. Home Assistant's database grows, though, and Home Assistant depends on it.
+- **The InfluxDB integration**, or **custom components such as LTSS** (for TimescaleDB). They write states as they
+  happen, from inside Home Assistant, with its configuration changed to suit.
+
+ha-historian is for when you want Home Assistant left exactly as it is. There's nothing to install in it and no
+config change, it uses a non-admin token, and Home Assistant never waits on another database. The cost is that it
+can only keep what Home Assistant still has when it asks: raw history from the purge window, and hourly statistics.
+If the collector is down for longer than the purge window, raw states from the gap are lost. The hourly statistics
+still cover it.
 
 ## How it works
 
@@ -25,8 +41,11 @@ Status: early development.
 
 ## Install
 
-ha-historian is a single static binary (Go, no runtime dependencies). Build it with Go 1.25 or later; the
-dependencies are vendored, so the build needs no network:
+ha-historian is a single static binary (Go, no runtime dependencies). Static Linux binaries for amd64 and arm64
+(a Raspberry Pi with a 64-bit OS, for example) are on the
+[releases page](https://github.com/captainpete/ha-historian/releases), with a `SHA256SUMS` file.
+
+To build it yourself, you need Go 1.25 or later. The dependencies are vendored, so the build needs no network:
 
 ```sh
 git clone https://github.com/captainpete/ha-historian && cd ha-historian
@@ -35,7 +54,8 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(git describe 
 # for a Raspberry Pi or other 64-bit ARM machine, add GOARCH=arm64
 ```
 
-Create a PostgreSQL database and role for it (any PostgreSQL 13+; no extensions needed).
+Create a PostgreSQL database and role for it. No extensions are needed. It's tested on PostgreSQL 16, and any
+recent version should work.
 
 ## Configure
 
@@ -107,7 +127,14 @@ runs. Running it again does nothing.
 | `statistic_meta` | statistic series: unit, source, whether they have a mean or a sum |
 | `sync_state` | the raw-history watermark |
 
-Attributes are not stored yet.
+## Limitations
+
+- **Attributes are not stored**: only the state, and its value when the state is a number.
+- **Raw history reaches back only as far as Home Assistant's purge window**, both on the first run and after an
+  outage. Hourly statistics go back as far as Home Assistant keeps them.
+- **Entity renames** split a series until you run `merge-entities` (see above). Nothing detects them for you.
+- **One Home Assistant per database.** Entity ids aren't qualified by instance.
+- **Tested against one install** (Home Assistant 2026.12, PostgreSQL 16). Reports from other setups are welcome.
 
 ## Tests
 
@@ -116,7 +143,8 @@ go test ./...
 HA_HISTORIAN_TEST_DATABASE="dbname=scratch" go test ./...   # also run the PostgreSQL integration tests
 ```
 
-The integration tests use a fake Home Assistant and a throwaway schema in the given database.
+The integration tests use a fake Home Assistant and a throwaway schema in the given database. CI runs them on
+every push and pull request, and a `v*` tag publishes a release with the binaries.
 
 ## License
 
