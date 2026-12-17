@@ -1,6 +1,6 @@
 # ha-historian
 
-Long-term history for Home Assistant without touching Home Assistant.
+Long-term history for Home Assistant that lives outside of Home Assistant.
 
 A small collector **pulls** state history and long-term statistics from Home Assistant's API into PostgreSQL. Home
 Assistant keeps its own recorder and purge settings; nothing is installed in it, and it never depends on the
