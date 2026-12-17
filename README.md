@@ -117,3 +117,8 @@ HA_HISTORIAN_TEST_DATABASE="dbname=scratch" go test ./...   # also run the Postg
 ```
 
 The integration tests use a fake Home Assistant and a throwaway schema in the given database.
+
+## License
+
+MIT; see [LICENSE](LICENSE). The vendored dependencies keep their own licenses (MIT, ISC, BSD-3-Clause) in
+`vendor/`.
